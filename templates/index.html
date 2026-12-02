@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#070f1f">
+    <script>try{var t=localStorage.getItem("tm_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+    <title>TripMate – Plan your trip</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700&family=Young+Serif&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div class="wrap">
+
+    <header>
+        <span class="brand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 21 3l-8 18-2-8-8-2z"/></svg>
+            TripMate
+        </span>
+    </header>
+
+    <section class="hero">
+        <button id="themeToggle" class="sun" onclick="toggleTheme()" aria-label="Switch to day mode" title="Switch day and night"></button>
+        <svg class="waves" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+            <path fill="#3fb8c9" d="M0 60C150 20 300 100 450 60S750 20 900 60 1100 90 1200 50V120H0Z"/>
+            <path fill="#0e7c86" d="M0 85C150 55 300 115 450 85S750 55 900 85 1100 105 1200 80V120H0Z"/>
+            <path fill="#12304a" d="M0 105C200 85 400 120 600 105S1000 90 1200 105V120H0Z"/>
+        </svg>
+        <h1>Tell us where. We'll plan the rest.</h1>
+        <p>Flights, hotels and a day-by-day itinerary, built around your budget and the days you have.</p>
+    </section>
+
+    <section class="ticket">
+        <div class="ticket-main">
+            <label for="userInput">Where to?</label>
+            <textarea id="userInput" placeholder="7 days in Japan from Delhi, flights and hotels included, under 2 lakhs"></textarea>
+        </div>
+        <div class="ticket-stub">
+            <p>Flights, hotels and sightseeing in one plan.</p>
+            <button id="sendBtn" onclick="sendMessage()">
+                <span id="btnText">Plan my trip</span>
+                <span id="btnLoader" class="loader hidden"></span>
+            </button>
+        </div>
+    </section>
+
+    <div class="chips">
+        <button onclick="setPrompt('Plan a complete 7 days Japan trip from Delhi including flights, hotels and sightseeing under 2 lakhs.')">Japan, 7 days</button>
+        <button onclick="setPrompt('Plan a 5 days Dubai trip from Delhi with flights, hotels and sightseeing.')">Dubai, 5 days</button>
+        <button onclick="setPrompt('Plan a 7 days Thailand trip from Delhi with budget hotels and sightseeing.')">Thailand on a budget</button>
+        <button onclick="setPrompt('Give me all country flight info.')">Flights worldwide</button>
+    </div>
+
+    <p id="status" class="status" role="status"></p>
+    <section id="errorBox" class="error-box hidden" role="alert"></section>
+
+    <section id="resultSection" class="sheet hidden">
+        <div class="sheet-bar">
+            <strong>Your itinerary</strong>
+            <div class="actions">
+                <button class="copy-btn" onclick="copyResult()">Copy</button>
+                <button class="download-btn" onclick="downloadPDF()">Save as PDF</button>
+                <button class="new-btn" onclick="newTrip()">New trip</button>
+            </div>
+        </div>
+        <div id="pdfContent" class="pdf-content">
+            <div id="resultBox" class="result-box"></div>
+        </div>
+        <p id="threadInfo" class="thread">Trip ID: -</p>
+    </section>
+
+</div>
+
+<footer>Built with FastAPI, LangGraph, Groq, PostgreSQL, Tavily and AviationStack</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script src="/static/script.js"></script>
+
+</body>
+</html>
