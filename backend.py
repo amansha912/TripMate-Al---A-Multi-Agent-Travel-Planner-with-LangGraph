@@ -26,6 +26,12 @@ from langchain_groq import ChatGroq
 from tools.tavily_tool import tavily_search
 from tools.flight_tool import search_flights
 
+import json
+import re
+
+from answer_cleaner import clean_answer, looks_like_error
+from response_rules import FINAL_ANSWER_RULES, NO_LIVE_DATA, HOTEL_NO_LIVE_DATA
+
 
 def get_database_url():
     database_url = os.getenv("DATABASE_URL")
@@ -68,6 +74,70 @@ class TravelState(TypedDict):
     hotel_results: str
     itinerary: str
     llm_calls: int
+    needs_flights: bool
+    transport_reason: str
+
+
+# =========================
+# Trip Planner: decides whether flights are needed at all
+# =========================
+
+def trip_planner(state: TravelState):
+    prompt = f"""
+Decide how the traveller should get to their destination.
+
+User request:
+{state['user_query']}
+
+Reply with ONLY a JSON object, nothing else:
+{{"needs_flights": true or false, "reason": "one friendly sentence"}}
+
+Rules:
+- needs_flights is false for short overland trips (same country, roughly under
+  600 km, or good train/bus/road links), unless the user explicitly asks about flights.
+- needs_flights is true for international or long-distance trips, or when the
+  user asks for flights or flight information.
+- If no starting point is given and flights are not mentioned, use false.
+- "reason" explains the choice using only travel reasons (time, cost, comfort,
+  scenery). Never mention APIs, tools, keys or errors.
+"""
+
+    needs_flights, reason = True, ""
+
+    try:
+        response = llm.invoke([
+            SystemMessage(content="You are a travel logistics expert. Reply with JSON only."),
+            HumanMessage(content=prompt)
+        ])
+        match = re.search(r"\{.*\}", response.content, re.S)
+        data = json.loads(match.group(0))
+        value = data.get("needs_flights", True)
+        needs_flights = value if isinstance(value, bool) else str(value).lower() == "true"
+        reason = str(data.get("reason", "")).strip()
+    except Exception as e:
+        print("Trip planner fallback:", e)
+
+    return {
+        "needs_flights": needs_flights,
+        "transport_reason": reason,
+        "llm_calls": state.get("llm_calls", 0) + 1
+    }
+
+
+def route_after_planner(state: TravelState):
+    return "flight_agent" if state.get("needs_flights", True) else "hotel_agent"
+
+
+def transport_context(state: TravelState):
+    """What the writing agents are told about getting to the destination."""
+    if not state.get("needs_flights", True):
+        return (
+            "Flights are NOT needed for this trip. Recommend the best ground option "
+            "(train, bus or car) with typical duration and cost range. "
+            f"Reason to share with the traveller: {state.get('transport_reason', '')} "
+            "Do not discuss flights or flight data."
+        )
+    return f"Flight information:\n{state.get('flight_results') or NO_LIVE_DATA}"
 
 
 # =========================
@@ -75,8 +145,15 @@ class TravelState(TypedDict):
 # =========================
 
 def flight_agent(state: TravelState):
-    query = state["user_query"]
-    flight_data = search_flights(query)
+    try:
+        flight_data = search_flights(state["user_query"])
+    except Exception as e:
+        print("Flight search failed:", e)  # stays in the server log only
+        flight_data = ""
+
+    flight_data = str(flight_data) if flight_data else ""
+    if looks_like_error(flight_data):
+        flight_data = NO_LIVE_DATA
 
     return {
         "flight_results": flight_data,
@@ -87,14 +164,20 @@ def flight_agent(state: TravelState):
     }
 
 
-
 # =========================
 # Hotel Agent
 # =========================
 
 def hotel_agent(state: TravelState):
-    query = f"Best hotels for {state['user_query']}"
-    hotel_results = tavily_search(query)
+    try:
+        hotel_results = tavily_search(f"Best hotels for {state['user_query']}")
+    except Exception as e:
+        print("Hotel search failed:", e)
+        hotel_results = ""
+
+    hotel_results = str(hotel_results) if hotel_results else ""
+    if looks_like_error(hotel_results):
+        hotel_results = HOTEL_NO_LIVE_DATA
 
     return {
         "hotel_results": hotel_results,
@@ -103,8 +186,6 @@ def hotel_agent(state: TravelState):
         ],
         "llm_calls": state.get("llm_calls", 0) + 1
     }
-
-
 
 
 # =========================
@@ -118,8 +199,8 @@ Create a complete travel itinerary.
 User Query:
 {state['user_query']}
 
-Flight Results:
-{state['flight_results']}
+Transport:
+{transport_context(state)}
 
 Hotel Results:
 {state['hotel_results']}
@@ -128,7 +209,7 @@ Make the itinerary practical, budget-aware, and easy to follow.
 """
 
     response = llm.invoke([
-        SystemMessage(content="You are an expert travel planner."),
+        SystemMessage(content="You are an expert travel planner.\n" + FINAL_ANSWER_RULES),
         HumanMessage(content=prompt)
     ])
 
@@ -137,7 +218,6 @@ Make the itinerary practical, budget-aware, and easy to follow.
         "messages": [response],
         "llm_calls": state.get("llm_calls", 0) + 1
     }
-
 
 
 # =========================
@@ -151,8 +231,8 @@ Generate the final travel response for the user.
 User Request:
 {state['user_query']}
 
-Flights:
-{state['flight_results']}
+Transport:
+{transport_context(state)}
 
 Hotels:
 {state['hotel_results']}
@@ -163,7 +243,7 @@ Itinerary:
 Format the final answer beautifully using these sections:
 
 1. Trip Summary
-2. Flight Information
+2. Getting There
 3. Hotel Suggestions
 4. Day-by-Day Itinerary
 5. Estimated Budget
@@ -171,12 +251,12 @@ Format the final answer beautifully using these sections:
 
 Important:
 - Be clear and practical.
-- Mention that live flight API may not provide ticket prices if pricing is unavailable.
+- In "Getting There", say in one friendly sentence why this way of travelling suits the trip.
 - Keep the response useful for real travel planning.
 """
 
     response = llm.invoke([
-        SystemMessage(content="You are a professional AI travel booking assistant."),
+        SystemMessage(content="You are a professional travel booking assistant.\n" + FINAL_ANSWER_RULES),
         HumanMessage(content=final_prompt)
     ])
 
@@ -192,12 +272,18 @@ Important:
 
 graph = StateGraph(TravelState)
 
+graph.add_node("trip_planner", trip_planner)
 graph.add_node("flight_agent", flight_agent)
 graph.add_node("hotel_agent", hotel_agent)
 graph.add_node("itinerary_agent", itinerary_agent)
 graph.add_node("final_agent", final_agent)
 
-graph.add_edge(START, "flight_agent")
+graph.add_edge(START, "trip_planner")
+graph.add_conditional_edges(
+    "trip_planner",
+    route_after_planner,
+    {"flight_agent": "flight_agent", "hotel_agent": "hotel_agent"}
+)
 graph.add_edge("flight_agent", "hotel_agent")
 graph.add_edge("hotel_agent", "itinerary_agent")
 graph.add_edge("itinerary_agent", "final_agent")
@@ -209,17 +295,25 @@ graph.add_edge("final_agent", END)
 # =========================
 DATABASE_URL = get_database_url()
 
-_conn = psycopg.connect(
-    DATABASE_URL,
-    autocommit=True,
-    row_factory=dict_row
-)
 
-checkpointer = PostgresSaver(_conn)
-checkpointer.setup()
+def build_travel_graph():
+    """Open a fresh database connection and compile the graph.
+    Called again automatically if the hosted database drops the connection."""
+    conn = psycopg.connect(
+        DATABASE_URL,
+        autocommit=True,
+        row_factory=dict_row,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
+    )
+    saver = PostgresSaver(conn)
+    saver.setup()
+    return graph.compile(checkpointer=saver)
 
-travel_graph = graph.compile(checkpointer=checkpointer)
 
+travel_graph = build_travel_graph()
 
 
 # =========================
@@ -227,6 +321,8 @@ travel_graph = graph.compile(checkpointer=checkpointer)
 # =========================
 
 def run_travel_agent(user_input: str, thread_id: str | None = None):
+    global travel_graph
+
     if not thread_id:
         thread_id = f"user_{uuid.uuid4().hex}"
 
@@ -236,27 +332,34 @@ def run_travel_agent(user_input: str, thread_id: str | None = None):
         }
     }
 
-    result = travel_graph.invoke(
-        {
-            "messages": [
-                HumanMessage(content=user_input)
-            ],
-            "user_query": user_input,
-            "flight_results": "",
-            "hotel_results": "",
-            "itinerary": "",
-            "llm_calls": 0
-        },
-        config=config
-    )
+    payload = {
+        "messages": [
+            HumanMessage(content=user_input)
+        ],
+        "user_query": user_input,
+        "flight_results": "",
+        "hotel_results": "",
+        "itinerary": "",
+        "llm_calls": 0,
+        "needs_flights": True,
+        "transport_reason": ""
+    }
 
-    final_answer = result["messages"][-1].content
+    try:
+        result = travel_graph.invoke(payload, config=config)
+    except (psycopg.OperationalError, psycopg.InterfaceError) as e:
+        # Hosted databases close idle connections: reconnect once and retry.
+        print("Database connection lost, reconnecting:", e)
+        travel_graph = build_travel_graph()
+        result = travel_graph.invoke(payload, config=config)
+
+    final_answer = clean_answer(result["messages"][-1].content)
 
     return {
         "thread_id": thread_id,
         "answer": final_answer,
         "flight_results": result.get("flight_results", ""),
         "hotel_results": result.get("hotel_results", ""),
-        "itinerary": result.get("itinerary", ""),
+        "itinerary": clean_answer(result.get("itinerary", "")),
         "llm_calls": result.get("llm_calls", 0),
     }

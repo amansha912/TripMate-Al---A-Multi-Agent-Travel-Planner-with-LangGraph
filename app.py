@@ -9,6 +9,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from backend import run_travel_agent
+from answer_cleaner import clean_answer
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -70,10 +71,10 @@ async def travel_planner(request_data: TravelRequest):
             content={
                 "success": True,
                 "thread_id": result["thread_id"],
-                "answer": result["answer"],
+                "answer": clean_answer(result["answer"]),
                 "flight_results": result["flight_results"],
                 "hotel_results": result["hotel_results"],
-                "itinerary": result["itinerary"],
+                "itinerary": clean_answer(result["itinerary"]),
                 "llm_calls": result["llm_calls"],
             }
         )
@@ -82,11 +83,12 @@ async def travel_planner(request_data: TravelRequest):
         print("ERROR:", e)
         traceback.print_exc()
 
+        # Technical details stay in the server log; users get a friendly message.
         return JSONResponse(
             status_code=500,
             content={
                 "success": False,
-                "error": str(e)
+                "error": "We couldn't finish your trip plan this time. Please try again in a moment."
             }
         )
 
@@ -113,8 +115,3 @@ if __name__ == "__main__":
         port=8000,
         reload=True
     )
-
-
-
-
-    
