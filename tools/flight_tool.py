@@ -1,29 +1,22 @@
-import os 
-import re 
+import os
+import re
 import certifi
 import airportsdata
 import pycountry
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 os.environ["SSL_CERT_FILE"] = certifi.where()
 os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 
-API_KEY = os.getenv("AVIATIONSTACK_API_KEY")
+DEFAULT_ORIGIN_IATA = os.getenv("DEFAULT_ORIGIN_IATA", "DEL").strip().upper()
 
-# Default origin when user says only destination, e.g. "Japan trip"
-# Change this if your default location is not Bangladesh/Dhaka.
-DEFAULT_ORIGIN_IATA = os.getenv("DEFAULT_ORIGIN_IATA", "DEL")
-
-
-BASE_URL = "https://api.aviationstack.com/v1/flights"
-
+# Free AviationStack plans require http:// (https:// returns error 105)
+BASE_URL = "http://api.aviationstack.com/v1/flights"
 
 AIRPORTS = airportsdata.load("IATA")
-
-
 
 COUNTRY_ALIASES = {
     "usa": "US",
@@ -61,8 +54,6 @@ COUNTRY_ALIASES = {
     "spain": "ES",
 }
 
-
-# Preferred main airport for country-level search
 COUNTRY_MAIN_AIRPORT = {
     "BD": "DAC",
     "IN": "DEL",
@@ -87,9 +78,6 @@ COUNTRY_MAIN_AIRPORT = {
     "IT": "FCO",
     "ES": "MAD",
 }
-
-
-
 
 CITY_MAIN_AIRPORT = {
     "dhaka": "DAC",
@@ -133,7 +121,6 @@ def clean_text(text: str) -> str:
     return " ".join(words).strip()
 
 
-
 def country_name_to_code(text: str):
     text = clean_text(text)
 
@@ -146,7 +133,6 @@ def country_name_to_code(text: str):
     except LookupError:
         pass
 
-    # Detect country name inside longer text
     for country in pycountry.countries:
         country_name = country.name.lower()
         if country_name in text:
@@ -157,7 +143,6 @@ def country_name_to_code(text: str):
             return code
 
     return None
-
 
 
 def airport_country_matches(airport: dict, country_code: str) -> bool:
@@ -174,8 +159,6 @@ def airport_country_matches(airport: dict, country_code: str) -> bool:
         pass
 
     return False
-
-
 
 
 def get_best_airport_for_country(country_code: str):
@@ -195,7 +178,6 @@ def get_best_airport_for_country(country_code: str):
             city = str(airport.get("city", "")).lower()
 
             score = 0
-
             if "international" in name:
                 score += 50
             if "intl" in name:
@@ -214,26 +196,12 @@ def get_best_airport_for_country(country_code: str):
     return candidates[0][1]
 
 
-
-
 def resolve_location_to_iata(location: str):
-    """
-    Converts country/city/airport/IATA into IATA code.
-
-    Examples:
-    Bangladesh -> DAC
-    Japan -> NRT
-    Dhaka -> DAC
-    Tokyo -> NRT
-    DAC -> DAC
-    """
-
     if not location:
         return None
 
     raw_location = location.strip()
 
-    # Direct IATA code
     if re.fullmatch(r"[A-Za-z]{3}", raw_location):
         code = raw_location.upper()
         if code in AIRPORTS:
@@ -244,18 +212,15 @@ def resolve_location_to_iata(location: str):
     if not location_clean:
         return None
 
-    # City preferred airport
     if location_clean in CITY_MAIN_AIRPORT:
         return CITY_MAIN_AIRPORT[location_clean]
 
-    # Country preferred airport
     country_code = country_name_to_code(location_clean)
     if country_code:
         airport = get_best_airport_for_country(country_code)
         if airport:
             return airport
 
-    # Exact city match from airport database
     city_matches = []
 
     for iata, airport in AIRPORTS.items():
@@ -263,7 +228,6 @@ def resolve_location_to_iata(location: str):
         name = str(airport.get("name", "")).lower().strip()
 
         score = 0
-
         if city == location_clean:
             score += 100
         elif location_clean in city:
@@ -285,33 +249,23 @@ def resolve_location_to_iata(location: str):
     return None
 
 
-
-
 def find_location_mentions(query: str):
-    """
-    Finds country or city names inside a natural language query.
-    """
-
     q = query.lower()
     mentions = []
 
-    # Country aliases
     for alias in COUNTRY_ALIASES:
         if re.search(rf"\b{re.escape(alias)}\b", q):
             mentions.append(alias)
 
-    # Country names from pycountry
     for country in pycountry.countries:
         name = country.name.lower()
         if len(name) >= 4 and re.search(rf"\b{re.escape(name)}\b", q):
             mentions.append(name)
 
-    # City names from our preferred city map
     for city in CITY_MAIN_AIRPORT:
         if re.search(rf"\b{re.escape(city)}\b", q):
             mentions.append(city)
 
-    # Remove duplicate while keeping order
     unique_mentions = []
     for item in mentions:
         if item not in unique_mentions:
@@ -321,21 +275,9 @@ def find_location_mentions(query: str):
 
 
 def parse_route(query: str):
-    """
-    Returns:
-    dep_iata, arr_iata
-
-    Can return:
-    None, None  -> global live flights
-    DAC, NRT    -> filtered route
-    DAC, None   -> all flights from DAC
-    None, NRT   -> all flights to NRT
-    """
-
     q = query.strip()
     q_lower = q.lower()
 
-    # Global / all-country query
     global_keywords = [
         "all country",
         "all countries",
@@ -350,27 +292,19 @@ def parse_route(query: str):
     if any(keyword in q_lower for keyword in global_keywords):
         return None, None
 
-    # Direct IATA code route: DAC to NRT
+    # Direct IATA code route: DEL to NRT
     codes = re.findall(r"\b[A-Z]{3}\b", q)
-
     if len(codes) >= 2:
-        dep = codes[0].upper()
-        arr = codes[1].upper()
-        return dep, arr
+        return codes[0].upper(), codes[1].upper()
 
     # Pattern: from X to Y
     match = re.search(
         r"\bfrom\s+(.+?)\s+\bto\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at)\b|[.!?]|$)",
         q_lower,
     )
-
     if match:
-        origin_text = match.group(1)
-        dest_text = match.group(2)
-
-        dep_iata = resolve_location_to_iata(origin_text)
-        arr_iata = resolve_location_to_iata(dest_text)
-
+        dep_iata = resolve_location_to_iata(match.group(1))
+        arr_iata = resolve_location_to_iata(match.group(2))
         return dep_iata, arr_iata
 
     # Pattern: to Y from X
@@ -378,43 +312,44 @@ def parse_route(query: str):
         r"\bto\s+(.+?)\s+\bfrom\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at)\b|[.!?]|$)",
         q_lower,
     )
-
     if match:
-        dest_text = match.group(1)
-        origin_text = match.group(2)
-
-        dep_iata = resolve_location_to_iata(origin_text)
-        arr_iata = resolve_location_to_iata(dest_text)
-
+        arr_iata = resolve_location_to_iata(match.group(1))
+        dep_iata = resolve_location_to_iata(match.group(2))
         return dep_iata, arr_iata
 
-    # Pattern: flights from X
-    match = re.search(r"\bfrom\s+(.+?)(?:[.!?]|$)", q_lower)
-
+    # Pattern: "<dest> ... from <origin>" or "flights from <origin>"
+    match = re.search(
+        r"\bfrom\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at|to)\b|[.!?]|$)",
+        q_lower,
+    )
     if match:
-        origin_text = match.group(1)
-        dep_iata = resolve_location_to_iata(origin_text)
-        return dep_iata, None
+        dep_iata = resolve_location_to_iata(match.group(1))
+        other_mentions = [
+            resolve_location_to_iata(m)
+            for m in find_location_mentions(q)
+        ]
+        arr_iata = next(
+            (code for code in other_mentions if code and code != dep_iata),
+            None,
+        )
+        return dep_iata, arr_iata
 
     # Pattern: flights to X
-    match = re.search(r"\bto\s+(.+?)(?:[.!?]|$)", q_lower)
-
+    match = re.search(
+        r"\bto\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at)\b|[.!?]|$)",
+        q_lower,
+    )
     if match:
-        dest_text = match.group(1)
-        arr_iata = resolve_location_to_iata(dest_text)
-        return None, arr_iata
+        arr_iata = resolve_location_to_iata(match.group(1))
+        return DEFAULT_ORIGIN_IATA, arr_iata
 
     # Fallback: find country/city mentions
     mentions = find_location_mentions(q)
-
     if len(mentions) >= 2:
-        dep_iata = resolve_location_to_iata(mentions[0])
-        arr_iata = resolve_location_to_iata(mentions[1])
-        return dep_iata, arr_iata
+        return resolve_location_to_iata(mentions[0]), resolve_location_to_iata(mentions[1])
 
     if len(mentions) == 1:
-        arr_iata = resolve_location_to_iata(mentions[0])
-        return DEFAULT_ORIGIN_IATA, arr_iata
+        return DEFAULT_ORIGIN_IATA, resolve_location_to_iata(mentions[0])
 
     return None, None
 
@@ -467,7 +402,10 @@ Arrival:
 
 
 def search_flights(query: str, limit: int = 10):
-    if not API_KEY:
+    load_dotenv(override=True)
+    api_key = (os.getenv("AVIATIONSTACK_API_KEY") or "").strip().strip('"').strip("'")
+
+    if not api_key:
         return (
             "Flight API error: AVIATIONSTACK_API_KEY is missing.\n"
             "Please add this in your .env file:\n"
@@ -477,7 +415,7 @@ def search_flights(query: str, limit: int = 10):
     dep_iata, arr_iata = parse_route(query)
 
     params = {
-        "access_key": API_KEY,
+        "access_key": api_key,
         "limit": min(limit, 100),
     }
 
@@ -507,7 +445,6 @@ def search_flights(query: str, limit: int = 10):
 
     if not flight_data:
         route_text = ""
-
         if dep_iata and arr_iata:
             route_text = f" for route {dep_iata} to {arr_iata}"
         elif dep_iata:
@@ -522,7 +459,6 @@ def search_flights(query: str, limit: int = 10):
         )
 
     route_info = "Global live flights"
-
     if dep_iata and arr_iata:
         route_info = f"Live flights from {dep_iata} to {arr_iata}"
     elif dep_iata:
